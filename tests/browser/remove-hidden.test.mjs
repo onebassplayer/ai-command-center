@@ -75,6 +75,7 @@ test('cancel keeps storage; confirm removes only hidden workflows and survives r
 
   page.once('dialog', d => d.accept());
   await page.click('#remove-hidden-workflows');
+  await page.waitForSelector('#remove-hidden-workflows', {state: 'hidden'});
   const stored = JSON.parse(await page.evaluate(k => localStorage.getItem(k), KEY));
   assert.deepEqual(stored.map(r => r.name), ['Good']);
   assert.equal(stored[0].notes.task, 'keep me');
@@ -95,6 +96,7 @@ test('after removal, a name used only by a hidden workflow can be saved again', 
   const {page, errors} = await openApp(t, seed([stale]));
   page.on('dialog', d => d.accept());
   await page.click('#remove-hidden-workflows');
+  await page.waitForSelector('#remove-hidden-workflows', {state: 'hidden'});
   await page.click('#try-example');
   await page.fill('#workflow-name', 'Reuse me');
   await page.click('#save-workflow');

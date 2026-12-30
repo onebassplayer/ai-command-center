@@ -157,18 +157,24 @@ function workflowStatus(message, error=false) {
   $('workflow-status').textContent=message;
   $('workflow-status').classList.toggle('error',error);
 }
+// Keeps the chosen workflow selected, by exact name, when the list is redrawn.
 function showSaved() {
+  const chosen=$('saved-workflows').value===''?null:$('saved-workflows').selectedOptions[0].textContent;
   $('saved-workflows').replaceChildren(new Option(saved.length ? 'Choose a workflow' : 'No saved workflows',''));
   saved.forEach((r,i)=>$('saved-workflows').append(new Option(r.name,String(i))));
-  $('load-workflow').disabled=true; $('delete-workflow').disabled=true; showWorkflowSummary();
+  const at=chosen===null?-1:saved.findIndex(r=>r.name===chosen);
+  $('saved-workflows').value=at<0?'':String(at);
+  $('load-workflow').disabled=at<0; $('delete-workflow').disabled=at<0; showWorkflowSummary();
   $('remove-hidden-workflows').hidden=!unavailableSaved.length;
 }
 // Re-read storage right before every write so a save, delete or removal made in
 // another tab is not silently overwritten by this tab's older copy of the list.
 function refreshSaved() {
-  try { ({usable: saved, unavailable: unavailableSaved} = readSavedWorkflows(window.localStorage,state.commands)); return true; }
+  try { ({usable: saved, unavailable: unavailableSaved} = readSavedWorkflows(window.localStorage,state.commands)); showSaved(); return true; }
   catch { workflowStatus('Saved workflows changed in another tab and could not be read. Nothing was changed. Reload this page to continue.',true); return false; }
 }
+// While a confirm box is open this tab may not see another tab's save yet. Let the browser catch up before re-reading.
+function catchUp() { return new Promise(resolve=>setTimeout(resolve)); }
 function hasDraft() { return Object.values(workflowNotes()).some(Boolean) || state.ids.length || $('material').value || $('goal').value || Object.values(state.context).some(Boolean); }
 function resetDraft() {
   state.ids=[]; state.context={};
@@ -193,7 +199,7 @@ $('try-example').addEventListener('click',()=>{
   $('material').value='We should replace customer onboarding calls with an automated checklist. We have not tested it or asked customers for feedback.';
   renderSelection(); $('workspace-status').textContent='Fictional example loaded. Edit it or copy the prompt to your AI tool.'; $('material').focus();
 });
-$('save-workflow').addEventListener('click',()=>{
+$('save-workflow').addEventListener('click',async ()=>{
   if (!savingAvailable) return;
   try {
     const r=recipe($('workflow-name').value,state.ids,state.commands,workflowNotes());
@@ -201,7 +207,10 @@ $('save-workflow').addEventListener('click',()=>{
     if (!refreshSaved()) return;
     if (unavailableSaved.some(x=>String(x.name??'').toLowerCase()===key)) throw new Error('a hidden saved workflow already uses that name. Choose another name.');
     const existing=saved.findIndex(x=>x.name.toLowerCase()===key);
-    if (existing>=0 && !window.confirm('Replace the saved workflow “'+saved[existing].name+'”?')) return;
+    if (existing>=0) {
+      if (!window.confirm('Replace the saved workflow “'+saved[existing].name+'”?')) return;
+      await catchUp();
+    }
     if (!refreshSaved()) return;
     if (unavailableSaved.some(x=>String(x.name??'').toLowerCase()===key)) throw new Error('a hidden saved workflow already uses that name. Choose another name.');
     const at=saved.findIndex(x=>x.name.toLowerCase()===key);
@@ -220,9 +229,10 @@ $('load-workflow').addEventListener('click',()=>{
   resetDraft(); state.ids=r.steps.map(s=>s.id); $('workflow-name').value=r.name; noteKeys.forEach(k => $('workflow-'+k).value=r.notes?.[k]??''); renderSelection();
   workflowStatus('Loaded “'+r.name+'”. Add fresh material and context.'); $('material').focus();
 });
-$('remove-hidden-workflows').addEventListener('click',()=>{
+$('remove-hidden-workflows').addEventListener('click',async ()=>{
   const n=unavailableSaved.length; if (!n || !savingAvailable) return;
   if (!window.confirm('Permanently remove '+n+(n===1?' hidden saved workflow':' hidden saved workflows')+' that can no longer be loaded? Your other saved workflows and your current draft will stay.')) return;
+  await catchUp();
   try {
     if (!refreshSaved()) return;
     const removed=unavailableSaved.length;
@@ -232,9 +242,10 @@ $('remove-hidden-workflows').addEventListener('click',()=>{
   }
   catch(error) { workflowStatus('Could not remove hidden workflows: '+error.message,true); }
 });
-$('delete-workflow').addEventListener('click',()=>{
+$('delete-workflow').addEventListener('click',async ()=>{
   const index=Number($('saved-workflows').value); const r=saved[index]; if (!r) return;
   if (!window.confirm('Delete saved workflow “'+r.name+'”? Your current draft will stay.')) return;
+  await catchUp();
   try {
     if (!refreshSaved()) return;
     // Exact name, so older data holding both "Plan" and "plan" loses only the one chosen.
@@ -294,7 +305,7 @@ try {
   // Keep the list current when another tab saves, deletes or removes workflows.
   window.addEventListener('storage',event=>{
     if (!savingAvailable || (event.key!==null && event.key!==STORAGE_KEY)) return;
-    if (refreshSaved()) showSaved();
+    refreshSaved();
   });
 } catch (error) {
   $('load-status').textContent = `${error.message} Reload this page to try again.`;

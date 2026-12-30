@@ -63,10 +63,13 @@ async function save(page, name) {
   await page.fill('#workflow-name', name);
   await page.click('#save-workflow');
 }
+// Confirmed actions finish one browser tick after the dialog closes.
+const settle = page => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
 async function remove(page, name) {
   const value = await page.$$eval('#saved-workflows option', (o, n) => o.find(x => x.textContent === n)?.value, name);
   await page.selectOption('#saved-workflows', value);
   await page.click('#delete-workflow');
+  await settle(page);
 }
 async function currentVersion(id) {
   const commands = JSON.parse(await readFile(join(root, 'commands.json'), 'utf8'));
@@ -122,6 +125,7 @@ test('remove hidden keeps a workflow another tab saved meanwhile', {skip}, async
   // "Stale" blocks only its own name, so Beta saves fine in tab B.
   assert.deepEqual((await names(b)).sort(), ['Beta', 'Stale']);
   await a.click('#remove-hidden-workflows');
+  await settle(a);
   assert.deepEqual(await names(a), ['Beta']);
   assert.match(await a.textContent('#workflow-status'), /Removed 1 hidden workflow/);
   assert.deepEqual(errors, []);
@@ -148,10 +152,59 @@ test('remove hidden after another tab already removed them writes nothing', {ski
   const stale = {name: 'Stale', steps: [{id: 'eli10', version: '0.0.0-old'}]};
   const {a, b, errors} = await openTabs(t, seed([stale]), {staleA: true});
   await b.click('#remove-hidden-workflows');
+  await settle(b);
   const before = await b.evaluate(k => localStorage.getItem(k), KEY);
   await a.click('#remove-hidden-workflows');
+  await settle(a);
   assert.equal(await a.evaluate(k => localStorage.getItem(k), KEY), before);
   assert.match(await a.textContent('#workflow-status'), /already removed in another tab/);
   assert.equal(await a.isVisible('#remove-hidden-workflows'), false);
+  assert.deepEqual(errors, []);
+});
+
+for (const kind of ['replace', 'delete', 'remove hidden']) {
+  test(`${kind} keeps a workflow saved in another tab while the confirm box was open`, {skip}, async t => {
+    const v = await currentVersion('eli10');
+    const list = [{name: 'Alpha', steps: [{id: 'eli10', version: v}]}, {name: 'Stale', steps: [{id: 'eli10', version: '0.0.0-old'}]}];
+    const {a, b, errors} = await openTabs(t, seed(list));
+    a.removeAllListeners('dialog');
+    const shown = a.waitForEvent('dialog');
+    let click;
+    if (kind === 'replace') { await a.click('#try-example'); await a.fill('#workflow-name', 'Alpha'); click = a.click('#save-workflow'); }
+    if (kind === 'delete') { await a.selectOption('#saved-workflows', '0'); click = a.click('#delete-workflow'); }
+    if (kind === 'remove hidden') click = a.click('#remove-hidden-workflows');
+    const dialog = await shown;
+    await save(b, 'During');
+    assert.ok((await names(b)).includes('During'));
+    await dialog.accept();
+    await click;
+    await a.waitForFunction(() => /^(Saved|Workflow deleted|Removed)/.test(document.querySelector('#workflow-status').textContent));
+    assert.ok((await names(a)).includes('During'), 'the save made during the confirm box must survive');
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('a save in another tab keeps this tab\'s chosen workflow selected', {skip}, async t => {
+  const v = await currentVersion('eli10');
+  const {a, b, errors} = await openTabs(t, seed(['Alpha', 'Beta'].map(name => ({name, steps: [{id: 'eli10', version: v}]}))));
+  await a.selectOption('#saved-workflows', '1');
+  await remove(b, 'Alpha');
+  await a.waitForFunction(() => document.querySelectorAll('#saved-workflows option').length === 2);
+  assert.equal(await a.$eval('#saved-workflows', s => s.selectedOptions[0].textContent), 'Beta');
+  assert.equal(await a.isEnabled('#load-workflow'), true);
+  await remove(b, 'Beta');
+  await a.waitForFunction(() => document.querySelectorAll('#saved-workflows option').length === 1);
+  assert.equal(await a.isEnabled('#delete-workflow'), false);
+  assert.deepEqual(errors, []);
+});
+
+test('the list matches storage after a cancelled replace in a tab that missed an update', {skip}, async t => {
+  const v = await currentVersion('eli10');
+  const {a, b, errors} = await openTabs(t, seed(['Alpha', 'Beta'].map(name => ({name, steps: [{id: 'eli10', version: v}]}))), {staleA: true});
+  await remove(b, 'Alpha');
+  a.removeAllListeners('dialog');
+  a.on('dialog', d => d.dismiss());
+  await save(a, 'Beta');
+  assert.deepEqual(await options(a), ['Beta']);
   assert.deepEqual(errors, []);
 });
